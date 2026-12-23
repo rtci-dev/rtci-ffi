@@ -1,7 +1,7 @@
 # rtci-ffi
 
-[`rtci-host`](https://github.com/Brainwires/rtci-host) (the host I/O around the
-[`rtci`](https://github.com/Brainwires/rtci) WebRTC engine) as a dynamic library
+[`rtci-host`](https://github.com/rtci-dev/rtci-host) (the host I/O around the
+[`rtci`](https://github.com/rtci-dev/rtci) WebRTC engine) as a dynamic library
 for JavaScript runtimes that load WebRTC through plain FFI (`Deno.dlopen`), built
 with [dodo-bindgen](https://crates.io/crates/dodo-bindgen) 2.0.
 

@@ -6,6 +6,17 @@ All notable changes to `rtci-ffi` are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
+Built on `rtci-host` 0.10 / `rtci` 1.3.0 (`aws-lc-rs` crypto backend). Picks up
+`rtci` 0.9.0 through 1.3.0: stable 1.0+ typed error and grouped settings APIs,
+CNSA 2.0 / FIPS 140-3 and FIPS 204 `ML-DSA-87` support, RFC 9266 DTLS
+`tls-exporter` channel bindings, RFC 6763 DNS-SD mDNS service discovery, native
+`turns:` TLS 1.3 server with zero-downtime cert hot-reload, cross-modal A/V
+`abs-capture-time` correlation, and 141 Lean 4 formal proofs. Repository moved
+to `github.com/rtci-dev/rtci-ffi`. No call or event of the ABI changed;
+`buildId()` is now `rtci-ffi/0.6.0`.
+
 ## [0.5.0] - 2026-12-10
 
 Built on `rtci-host` 0.6 / `rtci` 0.8.0 (`aws-lc-rs` crypto backend). Picks up
