@@ -27,7 +27,7 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, file: librtci_ffi.so, ext: so }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, file: librtci_ffi.so, ext: so }
-          - { target: aarch64-apple-darwin, os: macos-15, file: librtci_ffi.dylib, ext: dylib }
+          - { target: aarch64-apple-darwin, os: macos-latest, file: librtci_ffi.dylib, ext: dylib }
           - { target: x86_64-apple-darwin, os: macos-15-intel, file: librtci_ffi.dylib, ext: dylib }
           - { target: x86_64-pc-windows-msvc, os: windows-2022, file: rtci_ffi.dll, ext: dll }
     runs-on: ${{ matrix.os }}

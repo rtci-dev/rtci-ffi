@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         # runners-first: a public library repo; GitHub's hosted runners are free for it and give clean standard images (user's decision, 2026-11-29)
-        os: [ubuntu-22.04, macos-15, windows-2022]
+        os: [ubuntu-22.04, macos-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
