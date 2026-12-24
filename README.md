@@ -164,6 +164,24 @@ load the library), copies it to `bindings/rtci_ffi.<target>.<ext>` and writes
 `bindings/rtci_ffi.ts` and `bindings/rust_type.ts`. Its own `deno fmt` step
 fails when `-o` names a subdirectory, hence the second command.
 
+## Multi-language bindings
+
+The same prebuilt `librtci_ffi.{dylib,so,dll}` dynamic library works across
+multiple languages with zero Rust toolchain required by end users:
+
+- **Deno / TypeScript:** `bindings/rtci_ffi.ts` (`Deno.dlopen`)
+- **Python 3.10+ (`asyncio`, zero dependencies):** [`python/`](./python/) — full
+  `RTCPeerConnection`, `RTCDataChannel`, `RTCIceTransport`, stats, certificates,
+  and pluggable network permission gate via `ctypes` + `loop.call_soon_threadsafe`.
+  Run E2E tests: `cd python && PYTHONPATH=. python3 -m unittest discover -s tests -v`
+- **Swift 5.9+ (macOS / Linux):** [`swift/`](./swift/) — Swift Package
+  (`RtciFFI`) dynamically loading `librtci_ffi` via `dlopen`.
+  Run E2E test: `cd swift && swift run RtciFFISmoke`
+- **Bun / Node.js:** [`js/`](./js/) (`@rtci/native`) — native `bun:ffi`
+  (zero-dep) and Node.js (`koffi`) wrapper with TypeScript declarations.
+- **C / C++:** [`include/rtci_ffi.h`](./include/rtci_ffi.h) — clean C99 header
+  declaring every exported symbol.
+
 ## Releases
 
 A `v<version>` tag builds the library for Linux x64/arm64, macOS arm64/x64 and

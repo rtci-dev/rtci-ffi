@@ -3,3 +3,9 @@ bindings/*.so
 bindings/*.dylib
 bindings/*.dll
 bindings/*.sha256
+swift/.build/
+python/**/__pycache__/
+python/*.egg-info/
+python/build/
+python/dist/
+js/node_modules/
