@@ -33,3 +33,24 @@ jobs:
       - name: Loopback data channel (127.0.0.1 UDP)
         if: runner.os == 'Linux'
         run: cargo test --locked -- --ignored loopback
+      - name: Build cdylib for language bindings
+        if: runner.os != 'Windows'
+        run: cargo build --locked
+      - name: Verify C99 header (include/rtci_ffi.h)
+        if: runner.os != 'Windows'
+        run: cc -x c -fsyntax-only -std=c99 -Wall -Wextra -pedantic include/rtci_ffi.h
+      - name: Python asyncio E2E bindings (python/)
+        if: runner.os != 'Windows'
+        run: |
+          cd python
+          PYTHONPATH=. python3 -m unittest discover -s tests -v
+      - name: Node.js/Bun wrapper tests (js/)
+        if: runner.os != 'Windows'
+        run: |
+          cd js
+          node --test ./test.mjs
+      - name: Swift Package E2E bindings (swift/)
+        if: runner.os == 'macOS'
+        run: |
+          cd swift
+          RTCI_FFI_LIB="$PWD/../target/debug/librtci_ffi.dylib" swift run RtciFFISmoke

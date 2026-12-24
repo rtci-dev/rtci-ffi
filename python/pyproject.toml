@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rtci"
+version = "0.6.0"
+description = "Zero-dependency Python asyncio bindings for rtci (pure-Rust WebRTC with DTLS 1.3 + ML-KEM-768, ICE/STUN/TURN, SCTP DataChannels, SRTP/RTP)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT OR Apache-2.0" }
+authors = [{ name = "rtci-dev" }]
+keywords = ["webrtc", "rtc", "dtls", "sctp", "ice", "turn", "stun", "rust", "asyncio"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications",
+    "Topic :: Internet",
+    "Topic :: Multimedia :: Sound/Audio",
+    "Topic :: Multimedia :: Video",
+]
+
+[project.urls]
+Homepage = "https://rtci.dev"
+Repository = "https://github.com/rtci-dev/rtci-ffi"
+Documentation = "https://rtci.dev/docs/"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["rtci*"]

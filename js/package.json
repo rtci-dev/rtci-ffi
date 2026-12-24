@@ -1,0 +1,25 @@
+{
+  "name": "@rtci/native",
+  "version": "0.6.0",
+  "description": "Native Bun (bun:ffi) and Node.js (koffi) bindings for pure-Rust rtci WebRTC via librtci_ffi",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rtci-dev/rtci-ffi.git"
+  },
+  "keywords": ["webrtc", "rtci", "rust", "ffi", "bun", "nodejs", "dtls", "sctp"],
+  "scripts": {
+    "test": "node --test ./test.mjs"
+  },
+  "peerDependencies": {
+    "koffi": ">=2.8.0"
+  },
+  "peerDependenciesMeta": {
+    "koffi": {
+      "optional": true
+    }
+  }
+}
