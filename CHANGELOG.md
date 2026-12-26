@@ -6,6 +6,18 @@ All notable changes to `rtci-ffi` are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
+Built on `rtci-host` 0.11 / `rtci` 1.5.1 (`aws-lc-rs` crypto backend). Picks up
+`rtci` 1.4.0 through 1.5.1: continuous ICE renomination for zero-drop Wi-Fi↔5G
+handover, RFC 8016 TURN Mobility, sans-I/O HTTP `CONNECT` & SOCKS5 proxy
+clients, WebSocket-tunnelled TURN framing, ring-buffered `FlightRecorder` &
+deterministic incident replay, core protocol internal typestate hardening across
+`rtci-srtp` / `rtci-dtls` / `rtci-ice` / `rtci-sctp` / `rtci-turn`, and 193
+Lean 4 formal proofs. Also includes multi-language bindings (`python/`,
+`swift/`, `js/`, `include/rtci_ffi.h`) added since `v0.6.0`. No call or event
+of the ABI changed; `buildId()` is now `rtci-ffi/0.7.0`.
+
 ## [0.6.0] - 2026-12-23
 
 Built on `rtci-host` 0.10 / `rtci` 1.3.0 (`aws-lc-rs` crypto backend). Picks up
