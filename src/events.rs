@@ -26,11 +26,59 @@ use std::time::Duration;
 use std::time::Instant;
 
 use bytes::Bytes;
+use dodo_bindgen::__private::tag;
+use dodo_bindgen::AbiType;
+use dodo_bindgen::Describe;
+use dodo_bindgen::Lift;
+use dodo_bindgen::MetaBuf;
 use serde::Serialize;
 
 /// The JavaScript waker: `Deno.UnsafeCallback.threadSafe({ parameters:
 /// ["u32"], result: "void" }, onWake).pointer`, called with the engine's id.
 pub type Waker = extern "C" fn(u32);
+
+/// Nullable C function pointer ABI for [`WakerArg`].
+///
+/// `Option<extern "C" fn(u32)>` has the exact same C ABI as a nullable
+/// `void (*)(uint32_t)` without invoking UB when a caller passes NULL.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct WakerAbi(pub Option<Waker>);
+
+impl AbiType for WakerAbi {
+  const ABI: u8 = tag::abi::FUNCTION;
+}
+
+/// Nullable waker callback across the C FFI boundary (`Option<extern "C" fn(u32)>`).
+#[derive(Clone, Copy)]
+pub struct WakerArg(pub Option<Waker>);
+
+impl From<Option<Waker>> for WakerArg {
+  fn from(value: Option<Waker>) -> Self {
+    Self(value)
+  }
+}
+
+impl From<Waker> for WakerArg {
+  fn from(value: Waker) -> Self {
+    Self(Some(value))
+  }
+}
+
+impl Describe for WakerArg {
+  const META: MetaBuf = <Waker as Describe>::META;
+}
+
+impl Lift for WakerArg {
+  type Abi = WakerAbi;
+  unsafe fn lift(abi: WakerAbi) -> Self {
+    WakerArg(abi.0)
+  }
+}
+
+/// Maximum number of queued events per engine sink before non-critical events
+/// are dropped to prevent unbounded memory growth if JS stops draining.
+pub const MAX_QUEUED_EVENTS: usize = 16_384;
 
 /// The handle of an engine-wide event (a gate request).
 pub const ENGINE_HANDLE: u32 = 0;
@@ -80,6 +128,7 @@ struct Inner {
   wake_requested: bool,
   waker: Option<Waker>,
   stopped: bool,
+  dropped: u64,
 }
 
 /// The queue, shared by the engine thread (pushes), the notifier thread
@@ -118,6 +167,31 @@ impl EventQueue {
     let mut inner = self.lock();
     if inner.stopped {
       return;
+    }
+    if inner.records.len() >= MAX_QUEUED_EVENTS {
+      let critical = record.handle == ENGINE_HANDLE || record.json == b"null";
+      if critical {
+        if let Some(pos) = inner
+          .records
+          .iter()
+          .position(|r| r.handle != ENGINE_HANDLE && r.json != b"null")
+        {
+          inner.records.remove(pos);
+        } else {
+          inner.records.pop_front();
+        }
+      } else {
+        inner.dropped = inner.dropped.saturating_add(1);
+        if inner.dropped == 1 || inner.dropped.is_power_of_two() {
+          log::warn!(
+            target: "rtci_ffi",
+            "event queue full ({MAX_QUEUED_EVENTS}); dropped {} event(s) for engine {}",
+            inner.dropped,
+            self.engine_id
+          );
+        }
+        return;
+      }
     }
     inner.records.push_back(record);
     if inner.armed {

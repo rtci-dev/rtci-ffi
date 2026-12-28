@@ -1334,3 +1334,86 @@ fn loopback_data_channel() {
   assert_eq!(engine.pc_close(a), 0);
   assert_eq!(engine.pc_close(b), 0);
 }
+
+#[test]
+fn set_waker_accepts_null_without_ub() {
+  let engine = engine();
+  engine.set_waker(crate::events::WakerArg(None));
+  engine.clear_waker();
+  assert!(!engine.is_poisoned());
+}
+
+#[test]
+fn buf_rejects_lengths_above_max_ffi_buf_len() {
+  let dummy = [0u8; 8];
+  let too_big = (buf::MAX_FFI_BUF_LEN as u32) + 1;
+  let err = unsafe { InBuf::of(&dummy).bytes(too_big) }.unwrap_err();
+  assert_eq!(err.code, error::TYPE_ERROR);
+
+  let mut out = [0u8; 8];
+  let err = unsafe { buf::put(&OutBuf::of(&mut out), too_big, b"hi".to_vec()) }
+    .unwrap_err();
+  assert_eq!(err.code, error::TYPE_ERROR);
+
+  let err = unsafe { buf::take(&OutBuf::of(&mut out), too_big) }.unwrap_err();
+  assert_eq!(err.code, error::TYPE_ERROR);
+
+  assert_eq!(
+    unsafe { buf::put_bounded(&OutBuf::of(&mut out), too_big, b"hi") },
+    error::TYPE_ERROR
+  );
+
+  let engine = engine();
+  assert_eq!(
+    engine.drain(OutBuf::of(&mut out), too_big),
+    error::TYPE_ERROR
+  );
+}
+
+#[test]
+fn event_queue_enforces_bounded_cap_and_preserves_critical_records() {
+  let q = EventQueue::new(1);
+  for i in 0..(crate::events::MAX_QUEUED_EVENTS + 100) {
+    q.push(Record::json(7, &serde_json::json!({ "seq": i })));
+  }
+  assert_eq!(q.len(), crate::events::MAX_QUEUED_EVENTS);
+
+  // Critical end sentinel and ENGINE_HANDLE gate events must still be enqueued
+  // without exceeding MAX_QUEUED_EVENTS.
+  q.push(Record::end(7));
+  q.push(Record::json(
+    crate::events::ENGINE_HANDLE,
+    &serde_json::json!({ "type": "gaterequest" }),
+  ));
+  assert_eq!(q.len(), crate::events::MAX_QUEUED_EVENTS);
+
+  let drained = crate::events::decode(&q.drain(0));
+  assert_eq!(drained.len(), crate::events::MAX_QUEUED_EVENTS);
+  assert_eq!(drained[drained.len() - 2], Record::end(7));
+  assert_eq!(
+    drained[drained.len() - 1].handle,
+    crate::events::ENGINE_HANDLE
+  );
+}
+
+#[test]
+fn engine_id_allocator_skips_zero_and_avoids_collisions() {
+  use std::sync::atomic::Ordering;
+
+  let prev = crate::NEXT_ENGINE_ID.swap(u32::MAX, Ordering::SeqCst);
+  let id1 = crate::alloc_engine_id().expect("id1");
+  let id2 = crate::alloc_engine_id().expect("id2");
+  assert_ne!(id1, 0);
+  assert_ne!(id2, 0);
+  assert_ne!(id1, id2);
+  // Wrap again while id1 & id2 are still active: id3 must not collide.
+  crate::NEXT_ENGINE_ID.store(id1, Ordering::SeqCst);
+  let id3 = crate::alloc_engine_id().expect("id3");
+  assert_ne!(id3, 0);
+  assert_ne!(id3, id1);
+  assert_ne!(id3, id2);
+  crate::release_engine_id(id1);
+  crate::release_engine_id(id2);
+  crate::release_engine_id(id3);
+  crate::NEXT_ENGINE_ID.store(prev.max(1), Ordering::SeqCst);
+}

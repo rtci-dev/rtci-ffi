@@ -44,6 +44,11 @@ use crate::error;
 use crate::error::FfiError;
 use crate::error::FfiResult;
 
+/// Maximum allowed length/capacity of any single FFI input or output buffer
+/// (64 MiB). Prevents bogus FFI length arguments from constructing oversized
+/// slices or causing unbounded allocations.
+pub const MAX_FFI_BUF_LEN: usize = 64 * 1024 * 1024;
+
 /// Deno's `buffer` parameter: the pointer to a typed array's data (null for
 /// an empty one, on some runtimes).
 #[repr(transparent)]
@@ -94,6 +99,11 @@ impl InBuf {
     if len == 0 {
       return Ok(&[]);
     }
+    if (len as usize) > MAX_FFI_BUF_LEN {
+      return Err(FfiError::type_error(format!(
+        "buffer length {len} exceeds maximum allowed ({MAX_FFI_BUF_LEN} bytes)"
+      )));
+    }
     if self.0.is_null() {
       return Err(FfiError::type_error("a null buffer with a length"));
     }
@@ -131,7 +141,7 @@ impl OutBuf {
   /// As [`InBuf::bytes`], and nothing else reads or writes the array during
   /// the call.
   unsafe fn slice<'a>(&self, cap: u32) -> Option<&'a mut [u8]> {
-    if cap == 0 || self.0.is_null() {
+    if cap == 0 || self.0.is_null() || (cap as usize) > MAX_FFI_BUF_LEN {
       return None;
     }
     Some(unsafe { std::slice::from_raw_parts_mut(self.0, cap as usize) })
@@ -188,6 +198,11 @@ fn length(n: usize) -> FfiResult<i32> {
 ///
 /// As [`OutBuf::write`].
 pub unsafe fn put(out: &OutBuf, cap: u32, bytes: Vec<u8>) -> FfiResult<i32> {
+  if (cap as usize) > MAX_FFI_BUF_LEN {
+    return Err(FfiError::type_error(format!(
+      "output buffer capacity {cap} exceeds maximum allowed ({MAX_FFI_BUF_LEN} bytes)"
+    )));
+  }
   let n = length(bytes.len())?;
   if !unsafe { out.write(cap, &bytes) } {
     RESULT_SLOT.with(|slot| *slot.borrow_mut() = Some(bytes));
@@ -204,6 +219,11 @@ pub unsafe fn put(out: &OutBuf, cap: u32, bytes: Vec<u8>) -> FfiResult<i32> {
 ///
 /// As [`OutBuf::write`].
 pub unsafe fn take(out: &OutBuf, cap: u32) -> FfiResult<i32> {
+  if (cap as usize) > MAX_FFI_BUF_LEN {
+    return Err(FfiError::type_error(format!(
+      "output buffer capacity {cap} exceeds maximum allowed ({MAX_FFI_BUF_LEN} bytes)"
+    )));
+  }
   RESULT_SLOT.with(|slot| {
     let mut slot = slot.borrow_mut();
     let Some(bytes) = slot.as_ref() else {
@@ -229,6 +249,9 @@ pub unsafe fn take(out: &OutBuf, cap: u32) -> FfiResult<i32> {
 ///
 /// As [`OutBuf::write`].
 pub unsafe fn put_bounded(out: &OutBuf, cap: u32, bytes: &[u8]) -> i32 {
+  if (cap as usize) > MAX_FFI_BUF_LEN {
+    return error::TYPE_ERROR;
+  }
   if unsafe { out.write(cap, bytes) } {
     return length(bytes.len()).unwrap_or(error::INTERNAL);
   }

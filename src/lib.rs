@@ -82,6 +82,8 @@ pub mod events;
 pub mod gate;
 mod logger;
 
+use std::collections::HashSet;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -124,9 +126,38 @@ use crate::error::ffi_guard;
 use crate::error::parse_json;
 use crate::error::to_json;
 use crate::events::EventQueue;
-use crate::events::Waker;
+use crate::events::WakerArg;
 
 static NEXT_ENGINE_ID: AtomicU32 = AtomicU32::new(1);
+static ACTIVE_ENGINE_IDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+fn active_engine_ids() -> std::sync::MutexGuard<'static, HashSet<u32>> {
+  ACTIVE_ENGINE_IDS
+    .get_or_init(|| Mutex::new(HashSet::new()))
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Allocates a non-zero engine id not currently held by any live [`Engine`].
+fn alloc_engine_id() -> FfiResult<u32> {
+  let mut active = active_engine_ids();
+  for _ in 0..u32::MAX {
+    let candidate = NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed);
+    if candidate == 0 {
+      continue;
+    }
+    if active.insert(candidate) {
+      return Ok(candidate);
+    }
+  }
+  Err(FfiError::new(error::INTERNAL, "engine ids ran out"))
+}
+
+fn release_engine_id(id: u32) {
+  if id != 0 {
+    active_engine_ids().remove(&id);
+  }
+}
 
 /// `Engine::new`'s options (JSON, every field optional).
 #[derive(Deserialize, Default)]
@@ -141,9 +172,19 @@ struct EngineOptions {
 /// length returned ([`buf`]).
 #[dodo_bindgen]
 fn build_id(out: OutBuf, cap: u32) -> i32 {
-  let id = format!("rtci-ffi/{}", env!("CARGO_PKG_VERSION"));
-  // SAFETY: the shim passes the array and its own length (`buf`).
-  unsafe { buf::put(&out, cap, id.into_bytes()) }.unwrap_or(error::INTERNAL)
+  std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let id = format!("rtci-ffi/{}", env!("CARGO_PKG_VERSION"));
+    // SAFETY: the shim passes the array and its own length (`buf`).
+    match unsafe { buf::put(&out, cap, id.into_bytes()) } {
+      Ok(n) => n,
+      Err(e) => {
+        let code = e.code;
+        error::set_last_error(e);
+        code
+      }
+    }
+  }))
+  .unwrap_or(error::INTERNAL)
 }
 
 /// The body of a call whose result goes to `out` / `cap` ([`buf`]):
@@ -226,7 +267,8 @@ impl Engine {
   /// are invalid or a thread can't start, the engine is poisoned
   /// (`isPoisoned()`) and `lastError()` says why.
   fn new(options: JsStr) -> Self {
-    Self::start(&options, false)
+    std::panic::catch_unwind(AssertUnwindSafe(|| Self::start(&options, false)))
+      .unwrap_or_else(|_| Self::failed_stub())
   }
 
   /// A handle on the process-wide engine, started by the first such handle
@@ -234,7 +276,8 @@ impl Engine {
   /// run one engine thread). The handle has its own events, gate and
   /// resources; `options` as `new` (the log level is process-wide anyway).
   fn shared(options: JsStr) -> Self {
-    Self::start(&options, true)
+    std::panic::catch_unwind(AssertUnwindSafe(|| Self::start(&options, true)))
+      .unwrap_or_else(|_| Self::failed_stub())
   }
 
   /// The id the waker is called with.
@@ -250,14 +293,18 @@ impl Engine {
 
   /// The calling thread's last error code (0 before any error).
   fn last_error_code(&self) -> i32 {
-    error::last_error().code
+    std::panic::catch_unwind(|| error::last_error().code)
+      .unwrap_or(error::INTERNAL)
   }
 
   /// The calling thread's last error message, into `out` ([`buf`]).
   fn last_error(&self, out: OutBuf, cap: u32) -> i32 {
-    let message = error::last_error().message.into_bytes();
-    // SAFETY: the shim passes the array and its own length (`buf`).
-    unsafe { buf::put(&out, cap, message) }.unwrap_or(error::INTERNAL)
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+      let message = error::last_error().message.into_bytes();
+      // SAFETY: the shim passes the array and its own length (`buf`).
+      unsafe { buf::put(&out, cap, message) }.unwrap_or(error::INTERNAL)
+    }))
+    .unwrap_or(error::INTERNAL)
   }
 
   /// Copies this thread's result that didn't fit its buffer (a call
@@ -265,15 +312,18 @@ impl Engine {
   /// kept when `cap` is too small again), or `BAD_RESOURCE` (-9) when none
   /// waits. The slot holds one result: take it before the next call.
   fn take_result(&self, out: OutBuf, cap: u32) -> i32 {
-    // SAFETY: the shim passes the array and its own length (`buf`).
-    match unsafe { buf::take(&out, cap) } {
-      Ok(n) => n,
-      Err(e) => {
-        let code = e.code;
-        error::set_last_error(e);
-        code
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+      // SAFETY: the shim passes the array and its own length (`buf`).
+      match unsafe { buf::take(&out, cap) } {
+        Ok(n) => n,
+        Err(e) => {
+          let code = e.code;
+          error::set_last_error(e);
+          code
+        }
       }
-    }
+    }))
+    .unwrap_or(error::INTERNAL)
   }
 
   // --- Events -------------------------------------------------------------
@@ -281,15 +331,21 @@ impl Engine {
   /// Registers the waker: a `Deno.UnsafeCallback.threadSafe({ parameters:
   /// ["u32"], result: "void" }, onWake)`'s pointer, called (from another
   /// thread) with `id()` when events are queued, at most once until the next
-  /// `drain`. Never pass a null pointer; keep the callback alive (unref it
-  /// while idle) for the engine's lifetime and don't close it.
-  fn set_waker(&self, waker: extern "C" fn(u32)) {
-    self.events.set_waker(waker as Waker);
+  /// `drain`. Passing a null pointer clears the waker (same as `clearWaker`);
+  /// keep a non-null callback alive (unref it while idle) for the engine's
+  /// lifetime and don't close it.
+  fn set_waker(&self, waker: WakerArg) {
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| match waker.0 {
+      Some(cb) => self.events.set_waker(cb),
+      None => self.events.clear_waker(),
+    }));
   }
 
   /// Stops calling the waker (a call already started still completes).
   fn clear_waker(&self) {
-    self.events.clear_waker();
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+      self.events.clear_waker();
+    }));
   }
 
   /// The size of the batch a drain would take now, up to about `maxBytes`
@@ -314,11 +370,19 @@ impl Engine {
   /// takes exactly that batch. Events left over wake JavaScript again.
   fn drain(&self, out: OutBuf, cap: u32) -> i32 {
     let events = self.events.clone();
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    match std::panic::catch_unwind(AssertUnwindSafe(move || {
+      if (cap as usize) > buf::MAX_FFI_BUF_LEN {
+        error::set_last_error(FfiError::type_error(format!(
+          "output buffer capacity {cap} exceeds maximum allowed ({} bytes)",
+          buf::MAX_FFI_BUF_LEN
+        )));
+        return error::TYPE_ERROR;
+      }
       // SAFETY: the shim passes the array and its own length (`buf`).
-      events.drain_into(unsafe { out.as_mut_slice(cap) })
+      let n = events.drain_into(unsafe { out.as_mut_slice(cap) });
+      i32::try_from(n).unwrap_or(error::INTERNAL)
     })) {
-      Ok(n) => i32::try_from(n).unwrap_or(error::INTERNAL),
+      Ok(n) => n,
       Err(_) => {
         self.poison();
         error::POISONED
@@ -328,7 +392,10 @@ impl Engine {
 
   /// How many events are queued.
   fn pending(&self) -> u32 {
-    u32::try_from(self.events.len()).unwrap_or(u32::MAX)
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+      u32::try_from(self.events.len()).unwrap_or(u32::MAX)
+    }))
+    .unwrap_or(0)
   }
 
   /// The fallback to the waker: waits up to `timeoutMs` (off JavaScript's
@@ -361,8 +428,8 @@ impl Engine {
   /// when nothing waits for it any more (an unknown ticket, answered
   /// already, timed out, or its connection closed).
   fn gate_answer(&self, ticket: u32, allow: bool, message: JsStr) -> i32 {
-    let message = message.to_string();
     ffi_guard!(self, {
+      let message = message.to_string();
       self.call(move |state| {
         if state.gate().answer(ticket, allow, &message) {
           Ok(0)
@@ -450,8 +517,8 @@ impl Engine {
 
   /// `setLocalDescription({ type, sdp })`: 0 or an error code.
   fn pc_set_local_description(&self, pc: u32, kind: JsStr, sdp: JsStr) -> i32 {
-    let (kind, sdp) = (kind.to_string(), sdp.to_string());
     ffi_guard!(self, {
+      let (kind, sdp) = (kind.to_string(), sdp.to_string());
       self.call(move |state| {
         state.peer(pc)?.set_local_description(&kind, sdp)?;
         Ok(0)
@@ -466,8 +533,8 @@ impl Engine {
   /// no `error` when the description was applied, else `{ kind, message }`
   /// (`NotCapable` for a refused address).
   fn pc_set_remote_description(&self, pc: u32, kind: JsStr, sdp: JsStr) -> i32 {
-    let (kind, sdp) = (kind.to_string(), sdp.to_string());
     ffi_guard!(self, {
+      let (kind, sdp) = (kind.to_string(), sdp.to_string());
       self.call(move |state| {
         op_id(state.peer(pc)?.set_remote_description(&kind, sdp)?)
       })
@@ -626,13 +693,16 @@ impl Engine {
   /// assigned since, or -1 (none yet, or an unknown connection; never an
   /// error, as the built-in op).
   fn dc_id(&self, pc: u32, channel: u32) -> i32 {
-    let id = self.call(move |state| {
-      Ok(state.peer(pc).ok().and_then(|p| p.data_channel_id(channel)))
-    });
-    match id {
-      Ok(Some(id)) => i32::from(id),
-      _ => -1,
-    }
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+      let id = self.call(move |state| {
+        Ok(state.peer(pc).ok().and_then(|p| p.data_channel_id(channel)))
+      });
+      match id {
+        Ok(Some(id)) => i32::from(id),
+        _ => -1,
+      }
+    }))
+    .unwrap_or(-1)
   }
 
   /// `bufferedAmountLowThreshold = threshold`. 0 or an error code.
@@ -708,8 +778,8 @@ impl Engine {
     key: u32,
     direction: JsStr,
   ) -> i32 {
-    let direction = direction.to_string();
     ffi_guard!(self, {
+      let direction = direction.to_string();
       self
         .peer_call(pc, move |p| p.set_transceiver_direction(key, &direction))?;
       Ok(0)
@@ -764,8 +834,8 @@ impl Engine {
     rtp_header_encryption_policy: JsStr,
     always_negotiate_data_channels: bool,
   ) -> i32 {
-    let policy = rtp_header_encryption_policy.to_string();
     ffi_guard!(self, {
+      let policy = rtp_header_encryption_policy.to_string();
       self.peer_call(pc, move |p| {
         p.set_negotiation_options(&policy, always_negotiate_data_channels)
       })?;
@@ -1039,8 +1109,8 @@ impl Engine {
     pwd: JsStr,
     controlling: bool,
   ) -> i32 {
-    let (ufrag, pwd) = (ufrag.to_string(), pwd.to_string());
     ffi_guard!(self, {
+      let (ufrag, pwd) = (ufrag.to_string(), pwd.to_string());
       self.call(move |state| {
         Ok(state.ice(ice)?.start(ufrag, pwd, controlling)?)
       })?;
@@ -1051,8 +1121,8 @@ impl Engine {
   /// `addRemoteCandidate(candidate)`: the candidate-attribute value (the
   /// address is asked of the gate before it is used). 0 or an error code.
   fn ice_add_remote_candidate(&self, ice: u32, candidate: JsStr) -> i32 {
-    let candidate = candidate.to_string();
     ffi_guard!(self, {
+      let candidate = candidate.to_string();
       self.call(move |state| {
         Ok(state.ice(ice)?.add_remote_candidate(&candidate)?)
       })?;
@@ -1097,22 +1167,25 @@ impl Engine {
     out: OutBuf,
     cap: u32,
   ) -> i32 {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      let alg: KeygenArg = parse_json("keygenAlgorithm", &algorithm)?;
-      let cert = rtci_host::generate_certificate(&alg, expires_at_ms)?;
-      let info = self.store().insert(cert)?;
-      to_json(&info)
-    }));
-    let json = match result {
-      Ok(Ok(json)) => json,
-      Ok(Err(e)) => error_json(&e),
-      Err(_) => error_json(&FfiError::new(
-        error::OPERATION_ERROR,
-        "certificate generation failed",
-      )),
-    };
-    // SAFETY: the generated code pins the array for the call (`buf`).
-    unsafe { buf::put_bounded(&out, cap, json.as_bytes()) }
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+      let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let alg: KeygenArg = parse_json("keygenAlgorithm", &algorithm)?;
+        let cert = rtci_host::generate_certificate(&alg, expires_at_ms)?;
+        let info = self.store().insert(cert)?;
+        to_json(&info)
+      }));
+      let json = match result {
+        Ok(Ok(json)) => json,
+        Ok(Err(e)) => error_json(&e),
+        Err(_) => error_json(&FfiError::new(
+          error::OPERATION_ERROR,
+          "certificate generation failed",
+        )),
+      };
+      // SAFETY: the generated code pins the array for the call (`buf`).
+      unsafe { buf::put_bounded(&out, cap, json.as_bytes()) }
+    }))
+    .unwrap_or(error::INTERNAL)
   }
 
   /// `Deno.webrtc.exportCertificate`: the key and certificate as PEM, into
@@ -1152,8 +1225,8 @@ impl Engine {
     out: OutBuf,
     cap: u32,
   ) -> i32 {
-    let kind = kind.to_string();
     ffi_out!(self, out, cap, {
+      let kind = kind.to_string();
       self.call(move |_| {
         to_json(&rtci_host::media_types::capabilities(&kind, sender)?)
       })
@@ -1174,20 +1247,24 @@ impl Engine {
   /// `out` and resolves to its length (sizes as `generateCertificate`).
   #[dodo_bindgen(non_blocking)]
   fn network_create(&self, options: JsStr, out: OutBuf, cap: u32) -> i32 {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      let arg: NetworkArg = parse_json("Deno.webrtc.NetworkOptions", &options)?;
-      let options = NetworkOptions::parse(arg)?;
-      self.create_network(options)
-    }));
-    let json = match result {
-      Ok(Ok(handle)) => format!("{{\"network\":{handle}}}"),
-      Ok(Err(e)) => error_json(&e),
-      Err(_) => {
-        error_json(&FfiError::new(error::INTERNAL, "network creation failed"))
-      }
-    };
-    // SAFETY: the generated code pins the array for the call (`buf`).
-    unsafe { buf::put_bounded(&out, cap, json.as_bytes()) }
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+      let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let arg: NetworkArg =
+          parse_json("Deno.webrtc.NetworkOptions", &options)?;
+        let options = NetworkOptions::parse(arg)?;
+        self.create_network(options)
+      }));
+      let json = match result {
+        Ok(Ok(handle)) => format!("{{\"network\":{handle}}}"),
+        Ok(Err(e)) => error_json(&e),
+        Err(_) => {
+          error_json(&FfiError::new(error::INTERNAL, "network creation failed"))
+        }
+      };
+      // SAFETY: the generated code pins the array for the call (`buf`).
+      unsafe { buf::put_bounded(&out, cap, json.as_bytes()) }
+    }))
+    .unwrap_or(error::INTERNAL)
   }
 
   /// The network's shared UDP addresses (`ip:port`), a JSON array into
@@ -1229,10 +1306,37 @@ impl Engine {
 
 /// Not exported.
 impl Engine {
+  /// Fallback poisoned handle returned if `Engine::new` / `Engine::shared`
+  /// catches a panic at the FFI boundary.
+  fn failed_stub() -> Self {
+    let _ = std::panic::catch_unwind(|| {
+      error::set_last_error(FfiError::poisoned());
+    });
+    let poisoned = Arc::new(AtomicBool::new(true));
+    let core = Arc::new(Core {
+      thread: EngineThread::spawn_dead(poisoned.clone()),
+      poisoned,
+      certificates: Mutex::new(CertificateStore::default()),
+      tls: OnceLock::new(),
+    });
+    Self {
+      id: 0,
+      core,
+      events: EventQueue::new(0),
+      failed: true,
+    }
+  }
+
   /// `new` / `shared`: a handle (sink) on its own core or on the shared one.
   fn start(options: &str, shared: bool) -> Self {
-    let id = NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed);
     let mut failure = None;
+    let id = match alloc_engine_id() {
+      Ok(id) => id,
+      Err(e) => {
+        failure = Some(e);
+        0
+      }
+    };
     let options = if options.trim().is_empty() {
       EngineOptions::default()
     } else {
@@ -1437,6 +1541,7 @@ impl Drop for Engine {
         state.remove_sink(id);
         Ok(())
       });
+      release_engine_id(id);
     }));
   }
 }
