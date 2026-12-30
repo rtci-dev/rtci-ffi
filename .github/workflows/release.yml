@@ -23,13 +23,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # runners-first: release builds for a public library repo on GitHub's hosted runners (free for public repos, clean standard images per target; user's decision, 2026-11-29)
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, file: librtci_ffi.so, ext: so }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, file: librtci_ffi.so, ext: so }
-          - { target: aarch64-apple-darwin, os: macos-latest, file: librtci_ffi.dylib, ext: dylib }
-          - { target: x86_64-apple-darwin, os: macos-15-intel, file: librtci_ffi.dylib, ext: dylib }
-          - { target: x86_64-pc-windows-msvc, os: windows-2022, file: rtci_ffi.dll, ext: dll }
+          - { target: x86_64-unknown-linux-gnu, os: [self-hosted, denext-linux-x64-2204], file: librtci_ffi.so, ext: so }
+          - { target: aarch64-unknown-linux-gnu, os: [self-hosted, denext-linux-arm64], file: librtci_ffi.so, ext: so }
+          - { target: aarch64-apple-darwin, os: [self-hosted, denext-macos-arm64], file: librtci_ffi.dylib, ext: dylib }
+          - { target: x86_64-apple-darwin, os: [self-hosted, denext-macos-x64], file: librtci_ffi.dylib, ext: dylib }
+          - { target: x86_64-pc-windows-msvc, os: [self-hosted, denext-windows-x64], file: rtci_ffi.dll, ext: dll }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,8 +61,7 @@ jobs:
 
   release:
     needs: build
-    # runners-first: publishes the GitHub release for a public library repo (user's decision, 2026-11-29)
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, denext-linux-x64-2204]
     permissions:
       contents: write
     steps:
